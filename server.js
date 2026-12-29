@@ -1,5 +1,5 @@
 /**
- * Camel Up (2nd Edition) — Zero-Dependency Multiplayer Game Server (v3)
+ * Camel Down (2nd Edition) — Zero-Dependency Multiplayer Game Server (v3)
  * Works locally and over Cloudflare Quick Tunnels (trycloudflare.com)
  * Includes full pre/post movement step data for sequential dice + slow camel animations.
  * Run: node server.js
@@ -13,6 +13,10 @@ const crypto = require('crypto');
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const ROOM_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const MAX_ROOMS = 200;
+const ROOM_CREATE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+const MAX_ROOMS_PER_IP_WINDOW = 10;
+const roomCreateHistory = new Map(); // ip -> timestamp[]
 
 // ============================================================================
 // CONSTANTS & GAME DEFINITIONS
@@ -375,9 +379,64 @@ function getValidSpectatorSpaces(track, spectatorTiles, movingPlayerId) {
 // ============================================================================
 // ROOM & GAME STATE LIFECYCLE
 // ============================================================================
+function getClientIp(req) {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0].trim();
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function checkRoomCreateRateLimit(ip) {
+  const now = Date.now();
+  const cutoff = now - ROOM_CREATE_WINDOW_MS;
+  const recent = (roomCreateHistory.get(ip) || []).filter(ts => ts > cutoff);
+  if (recent.length >= MAX_ROOMS_PER_IP_WINDOW) {
+    roomCreateHistory.set(ip, recent);
+    return false;
+  }
+  recent.push(now);
+  roomCreateHistory.set(ip, recent);
+  return true;
+}
+
+function ensureRoomCapacity() {
+  if (rooms.size < MAX_ROOMS) return true;
+  const now = Date.now();
+  // Evict stale or empty rooms first
+  const candidates = [...rooms.entries()]
+    .filter(([, r]) => r.sockets.size === 0 || (now - r.updatedAt) > 30 * 60 * 1000)
+    .sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+  for (const [id, r] of candidates) {
+    if (r.botTimer) clearTimeout(r.botTimer);
+    for (const p of r.players) {
+      if (p.disconnectTimer) clearTimeout(p.disconnectTimer);
+    }
+    rooms.delete(id);
+    if (rooms.size < MAX_ROOMS) return true;
+  }
+  return rooms.size < MAX_ROOMS;
+}
+
+function tokensMatch(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function authenticatePlayer(room, playerId, playerToken) {
+  if (!room || !playerId || !playerToken) return null;
+  const p = room.players.find(x => x.id === playerId && !x.isBot);
+  if (!p || !p.token) return null;
+  return tokensMatch(p.token, playerToken) ? p : null;
+}
+
 function createRoom(hostName, avatar) {
   const roomId = generateRoomCode();
   const hostId = randomId(12);
+  const hostToken = randomId(32);
   const now = Date.now();
 
   const room = {
@@ -392,6 +451,7 @@ function createRoom(hostName, avatar) {
     players: [
       {
         id: hostId,
+        token: hostToken,
         name: hostName.trim().slice(0, 20) || 'Player 1',
         avatar: avatar || AVATARS[0],
         isBot: false,
@@ -415,7 +475,7 @@ function createRoom(hostName, avatar) {
   };
 
   rooms.set(roomId, room);
-  return { room, playerId: hostId };
+  return { room, playerId: hostId, playerToken: hostToken };
 }
 
 function touchPlayerPresence(room, playerId) {
@@ -1596,12 +1656,20 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && pathname === '/api/rooms') {
     try {
+      const ip = getClientIp(req);
+      if (!checkRoomCreateRateLimit(ip)) {
+        return sendJson(res, 429, { error: 'Too many rooms created recently. Please wait a few minutes.' });
+      }
+      if (!ensureRoomCapacity()) {
+        return sendJson(res, 503, { error: 'Server is currently at max room capacity. Please try again shortly.' });
+      }
       const body = await readJsonBody(req);
       const name = (body.playerName || '').trim() || 'Player 1';
-      const { room, playerId } = createRoom(name, body.avatar);
+      const { room, playerId, playerToken } = createRoom(name, body.avatar);
       return sendJson(res, 200, {
         roomId: room.id,
         playerId,
+        playerToken,
         state: serializeRoomForPlayer(room, playerId)
       });
     } catch (e) {
@@ -1631,27 +1699,33 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && sub === '') {
       const playerId = urlObj.searchParams.get('playerId') || '';
-      if (playerId) touchPlayerPresence(room, playerId);
+      const playerToken = urlObj.searchParams.get('token') || '';
+      const authPlayer = authenticatePlayer(room, playerId, playerToken);
+      if (authPlayer) touchPlayerPresence(room, authPlayer.id);
       const v = parseInt(urlObj.searchParams.get('v') || '0', 10);
       if (v && v === room.version) {
         res.writeHead(304);
         return res.end();
       }
-      return sendJson(res, 200, serializeRoomForPlayer(room, playerId));
+      return sendJson(res, 200, serializeRoomForPlayer(room, authPlayer ? authPlayer.id : null));
     }
 
     if (req.method === 'POST' && sub === 'join') {
       try {
         const body = await readJsonBody(req);
         if (body.playerId) {
-          const existing = room.players.find(p => p.id === body.playerId);
+          const existing = authenticatePlayer(room, body.playerId, body.playerToken);
           if (existing) {
             touchPlayerPresence(room, existing.id);
             return sendJson(res, 200, {
               roomId: room.id,
               playerId: existing.id,
+              playerToken: existing.token,
               state: serializeRoomForPlayer(room, existing.id)
             });
+          }
+          if (body.reconnectOnly) {
+            return sendJson(res, 403, { error: 'Saved session expired or invalid.' });
           }
         }
 
@@ -1661,6 +1735,7 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 200, {
             roomId: room.id,
             playerId: 'spectator_' + randomId(6),
+            playerToken: '',
             spectator: true,
             state: serializeRoomForPlayer(room, null)
           });
@@ -1673,9 +1748,11 @@ const server = http.createServer(async (req, res) => {
         const usedAvatars = new Set(room.players.map(p => p.avatar));
         const fallbackAvatar = AVATARS.find(a => !usedAvatars.has(a)) || AVATARS[room.players.length % AVATARS.length];
         const playerId = randomId(12);
+        const playerToken = randomId(32);
 
         room.players.push({
           id: playerId,
+          token: playerToken,
           name,
           avatar: body.avatar || fallbackAvatar,
           isBot: false,
@@ -1696,6 +1773,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, {
           roomId: room.id,
           playerId,
+          playerToken,
           state: serializeRoomForPlayer(room, playerId)
         });
       } catch (e) {
@@ -1706,14 +1784,19 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && sub === 'action') {
       try {
         const body = await readJsonBody(req);
-        const { playerId, action } = body;
-        if (playerId) touchPlayerPresence(room, playerId);
+        const { playerId, playerToken, action } = body;
+        const authPlayer = authenticatePlayer(room, playerId, playerToken);
+        if (!authPlayer) {
+          return sendJson(res, 403, { error: 'Invalid player session. You cannot act for another player.' });
+        }
+        const verifiedPlayerId = authPlayer.id;
+        touchPlayerPresence(room, verifiedPlayerId);
         if (!action || !action.type) {
           return sendJson(res, 400, { error: 'Missing action.' });
         }
 
         if (action.type === 'add_bot') {
-          if (playerId !== room.hostId) return sendJson(res, 403, { error: 'Only host can add bots.' });
+          if (verifiedPlayerId !== room.hostId) return sendJson(res, 403, { error: 'Only host can add bots.' });
           if (room.phase !== 'lobby') return sendJson(res, 400, { error: 'Game already started.' });
           if (room.players.length >= 8) return sendJson(res, 400, { error: 'Room is full (8 players max).' });
 
@@ -1738,47 +1821,47 @@ const server = http.createServer(async (req, res) => {
             partnerId: null
           });
           bumpRoom(room);
-          return sendJson(res, 200, { state: serializeRoomForPlayer(room, playerId) });
+          return sendJson(res, 200, { state: serializeRoomForPlayer(room, verifiedPlayerId) });
         }
 
         if (action.type === 'remove_bot') {
-          if (playerId !== room.hostId) return sendJson(res, 403, { error: 'Only host can remove bots.' });
+          if (verifiedPlayerId !== room.hostId) return sendJson(res, 403, { error: 'Only host can remove bots.' });
           if (room.phase !== 'lobby') return sendJson(res, 400, { error: 'Cannot remove players mid-game.' });
           room.players = room.players.filter(p => !(p.id === action.botId && p.isBot));
           bumpRoom(room);
-          return sendJson(res, 200, { state: serializeRoomForPlayer(room, playerId) });
+          return sendJson(res, 200, { state: serializeRoomForPlayer(room, verifiedPlayerId) });
         }
 
         if (action.type === 'set_bot_difficulty') {
-          if (playerId !== room.hostId) return sendJson(res, 403, { error: 'Only host can edit bots.' });
+          if (verifiedPlayerId !== room.hostId) return sendJson(res, 403, { error: 'Only host can edit bots.' });
           const bot = room.players.find(p => p.id === action.botId && p.isBot);
           if (bot && ['easy', 'medium', 'hard'].includes(action.difficulty)) {
             bot.difficulty = action.difficulty;
             bot.avatar = bot.difficulty === 'hard' ? '🦈' : bot.difficulty === 'medium' ? '🎯' : '🌱';
             bumpRoom(room);
           }
-          return sendJson(res, 200, { state: serializeRoomForPlayer(room, playerId) });
+          return sendJson(res, 200, { state: serializeRoomForPlayer(room, verifiedPlayerId) });
         }
 
         if (action.type === 'toggle_bot_log') {
-          if (playerId !== room.hostId) return sendJson(res, 403, { error: 'Only host can toggle this.' });
+          if (verifiedPlayerId !== room.hostId) return sendJson(res, 403, { error: 'Only host can toggle this.' });
           room.showBotThinking = !room.showBotThinking;
           bumpRoom(room);
-          return sendJson(res, 200, { state: serializeRoomForPlayer(room, playerId) });
+          return sendJson(res, 200, { state: serializeRoomForPlayer(room, verifiedPlayerId) });
         }
 
         if (action.type === 'start_game' || action.type === 'rematch') {
-          if (playerId !== room.hostId) return sendJson(res, 403, { error: 'Only host can start the race.' });
+          if (verifiedPlayerId !== room.hostId) return sendJson(res, 403, { error: 'Only host can start the race.' });
           if (room.players.length < 2) return sendJson(res, 400, { error: 'Need at least 2 players (add a bot or invite a friend!).' });
           initNewGame(room);
-          return sendJson(res, 200, { state: serializeRoomForPlayer(room, playerId) });
+          return sendJson(res, 200, { state: serializeRoomForPlayer(room, verifiedPlayerId) });
         }
 
-        const result = performGameAction(room, playerId, action);
+        const result = performGameAction(room, verifiedPlayerId, action);
         if (result.error) {
           return sendJson(res, 400, { error: result.error });
         }
-        return sendJson(res, 200, { state: serializeRoomForPlayer(room, playerId) });
+        return sendJson(res, 200, { state: serializeRoomForPlayer(room, verifiedPlayerId) });
       } catch (e) {
         return sendJson(res, 400, { error: e.message });
       }
@@ -1800,7 +1883,8 @@ server.on('upgrade', (req, socket) => {
   }
 
   const roomId = (urlObj.searchParams.get('room') || '').toUpperCase();
-  const playerId = urlObj.searchParams.get('playerId') || '';
+  const rawPlayerId = urlObj.searchParams.get('playerId') || '';
+  const rawToken = urlObj.searchParams.get('token') || '';
   const room = rooms.get(roomId);
   const key = req.headers['sec-websocket-key'];
 
@@ -1822,6 +1906,9 @@ server.on('upgrade', (req, socket) => {
     `Sec-WebSocket-Accept: ${acceptKey}\r\n\r\n`
   );
 
+  const player = authenticatePlayer(room, rawPlayerId, rawToken);
+  const playerId = player ? player.id : null;
+
   const client = {
     socket,
     playerId,
@@ -1831,7 +1918,6 @@ server.on('upgrade', (req, socket) => {
   };
   room.sockets.add(client);
 
-  const player = room.players.find(p => p.id === playerId && !p.isBot);
   if (player) {
     player.lastSeenAt = Date.now();
     if (player.disconnectTimer) {
@@ -1845,7 +1931,7 @@ server.on('upgrade', (req, socket) => {
       wsSend(client, { type: 'state', state: serializeRoomForPlayer(room, playerId) });
     }
   } else {
-    wsSend(client, { type: 'state', state: serializeRoomForPlayer(room, playerId) });
+    wsSend(client, { type: 'state', state: serializeRoomForPlayer(room, null) });
   }
 
   const pingInterval = setInterval(() => {
@@ -1948,7 +2034,7 @@ verifyStackingInvariants();
 server.listen(PORT, '0.0.0.0', () => {
   console.log('');
   console.log('🐫 ======================================================');
-  console.log(`🐫  Camel Up (2nd Edition) Server running on port ${PORT}`);
+  console.log(`🐫  Camel Down (2nd Edition) Server running on port ${PORT}`);
   console.log('🐫  2nd Ed. stacking invariants verified ✓');
   console.log(`🐫  Local URL:  http://localhost:${PORT}`);
   console.log('🐫 ------------------------------------------------------');

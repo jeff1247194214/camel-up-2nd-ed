@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Camel Up (2nd Edition) — Multiplayer</title>
+<title>Camel Down (2nd Edition) — Multiplayer</title>
 <style>
   :root {
     --bg: #f6ead6;
@@ -1298,7 +1298,7 @@
 
 <header class="topbar">
   <div class="brand">
-    <span>🐫 Camel Up</span>
+    <span>🐫 Camel Down</span>
     <small>2nd Edition</small>
   </div>
   <div class="topbar-right">
@@ -1313,7 +1313,7 @@
 <!-- HOME / JOIN VIEW -->
 <main id="homeView" class="center-wrap">
   <div class="hero">
-    <h1>🐫 Camel Up — 2nd Edition</h1>
+    <h1>🐫 Camel Down — 2nd Edition</h1>
     <p>6-Die Pyramid · Crazy Black &amp; White Camels · Spectator Tiles · 6+ Partnerships · Smart AI Bots</p>
   </div>
 
@@ -1691,7 +1691,7 @@
     14: [4, 1], 15: [3, 1], 16: [2, 1]
   };
 
-  // Authentic 3x3 pip positions for Camel Up dice (1, 2, or 3)
+  // Authentic 3x3 pip positions for Camel Down dice (1, 2, or 3)
   const PIP_LAYOUTS = {
     1: [[2, 2]],
     2: [[1, 3], [3, 1]],
@@ -1712,6 +1712,7 @@
   let state = null;
   let roomId = null;
   let playerId = null;
+  let playerToken = null;
   let ws = null;
   let wsConnected = false;
   let wsPingTimer = null;
@@ -2464,6 +2465,7 @@
     try {
       const res = await api(`/api/rooms/${encodeURIComponent(roomId)}/action`, 'POST', {
         playerId,
+        playerToken,
         action: { type: 'roll_pyramid' }
       });
       rollRequestInFlight = false;
@@ -2596,7 +2598,7 @@
       if (!roomId || wsConnected) return;
       try {
         const v = state ? state.version : 0;
-        const res = await api(`/api/rooms/${encodeURIComponent(roomId)}?playerId=${encodeURIComponent(playerId || '')}&v=${v}`);
+        const res = await api(`/api/rooms/${encodeURIComponent(roomId)}?playerId=${encodeURIComponent(playerId || '')}&token=${encodeURIComponent(playerToken || '')}&v=${v}`);
         if (!res.unchanged && res.roomId) applyState(res);
       } catch {}
     }, 1500);
@@ -2627,7 +2629,7 @@
     if (wsPingTimer) { clearInterval(wsPingTimer); wsPingTimer = null; }
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${proto}//${window.location.host}/ws?room=${encodeURIComponent(roomId)}&playerId=${encodeURIComponent(playerId || '')}`;
+    const url = `${proto}//${window.location.host}/ws?room=${encodeURIComponent(roomId)}&playerId=${encodeURIComponent(playerId || '')}&token=${encodeURIComponent(playerToken || '')}`;
     try { ws = new WebSocket(url); }
     catch { startFallbackPolling(); return; }
 
@@ -2664,10 +2666,12 @@
     };
   }
 
-  function enterRoom(rId, pId, initialState) {
+  function enterRoom(rId, pId, pToken, initialState) {
     roomId = rId;
     playerId = pId;
+    playerToken = pToken || '';
     localStorage.setItem(`camelup_pid_${roomId}`, playerId);
+    if (playerToken) localStorage.setItem(`camelup_tok_${roomId}`, playerToken);
     window.history.replaceState({}, '', `${window.location.pathname}?room=${encodeURIComponent(roomId)}`);
     $('topRoomCode').textContent = roomId;
     $('roomPill').classList.remove('hidden');
@@ -2705,6 +2709,7 @@
     hasInitialGameState = false;
     roomId = null;
     playerId = null;
+    playerToken = null;
     state = null;
     window.history.replaceState({}, '', window.location.pathname);
     $('roomPill').classList.add('hidden');
@@ -2721,6 +2726,7 @@
     try {
       const res = await api(`/api/rooms/${encodeURIComponent(roomId)}/action`, 'POST', {
         playerId,
+        playerToken,
         action
       });
       if (res.state) applyState(res.state);
@@ -3960,7 +3966,7 @@
     const name = $('createName').value.trim() || 'Player 1';
     try {
       const res = await api('/api/rooms', 'POST', { playerName: name, avatar: createAvatar });
-      enterRoom(res.roomId, res.playerId, res.state);
+      enterRoom(res.roomId, res.playerId, res.playerToken, res.state);
     } catch (e) { showToast(e.message); }
   }
 
@@ -3973,7 +3979,7 @@
         playerName: name,
         avatar: joinAvatar
       });
-      enterRoom(res.roomId, res.playerId, res.state);
+      enterRoom(res.roomId, res.playerId, res.playerToken, res.state);
     } catch (e) { showToast(e.message); }
   }
 
@@ -4014,12 +4020,15 @@
     $('joinCode').value = urlRoom;
 
     const savedPid = localStorage.getItem(`camelup_pid_${urlRoom}`);
-    if (savedPid) {
+    const savedTok = localStorage.getItem(`camelup_tok_${urlRoom}`);
+    if (savedPid && savedTok) {
       try {
         const res = await api(`/api/rooms/${encodeURIComponent(urlRoom)}/join`, 'POST', {
-          playerId: savedPid
+          playerId: savedPid,
+          playerToken: savedTok,
+          reconnectOnly: true
         });
-        enterRoom(res.roomId, res.playerId, res.state);
+        enterRoom(res.roomId, res.playerId, res.playerToken, res.state);
         return;
       } catch {}
     }

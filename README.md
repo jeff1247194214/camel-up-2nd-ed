@@ -1,6 +1,6 @@
-# Camel Up (2nd Edition) — Self-Hosted Multiplayer Web Server (v3)
+# Camel Down (2nd Edition) — Multiplayer Web Server
 
-Host a live multiplayer **Camel Up (2nd Edition)** room from your computer and share a single `https://....trycloudflare.com/?room=CODE` link that anyone can click in Chrome to join and play.
+Host a live multiplayer **Camel Down (2nd Edition)** room and share a single invite link (`/?room=CODE`) that anyone can click in Chrome to join and play.
 
 **Zero `npm install` required** — runs on built-in Node.js (v18+) with real-time WebSocket sync (plus automatic HTTP fallback polling).
 
