@@ -1650,6 +1650,22 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === 'GET' && pathname === '/camel-3d-engine.js') {
+    const filePath = path.join(PUBLIC_DIR, 'camel-3d-engine.js');
+    fs.readFile(filePath, (err, data) => {
+      if (err) {
+        res.writeHead(404);
+        return res.end('Not found');
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-cache'
+      });
+      res.end(data);
+    });
+    return;
+  }
+
   if (req.method === 'GET' && pathname === '/api/health') {
     return sendJson(res, 200, { ok: true, activeRooms: rooms.size });
   }

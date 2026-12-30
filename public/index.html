@@ -403,20 +403,43 @@
   }
   .camel-meeple {
     position: relative;
-    width: 84px;
+    width: 90px;
     max-width: 100%;
-    height: 36px;
-    margin-top: -11px;
+    height: 54px;
+    margin-top: -26px;
     transition: margin-top 0.2s ease, transform 0.2s ease, filter 0.2s ease, opacity 0.2s ease;
-    filter: drop-shadow(0 4px 3px rgba(34, 18, 4, 0.34));
+    filter: drop-shadow(0 4px 3px rgba(34, 18, 4, 0.36));
     user-select: none;
   }
   .camel-meeple:last-child { margin-top: 0; } /* Top-most camel in column-reverse */
-  .camel-meeple:first-child { filter: drop-shadow(0 3px 2px rgba(34, 18, 4, 0.28)); }
-  .space:hover .camel-stack-col .camel-meeple { margin-top: -5px; }
+  .camel-meeple:first-child { filter: drop-shadow(0 3px 2px rgba(34, 18, 4, 0.30)); }
+  .space:hover .camel-stack-col .camel-meeple { margin-top: -16px; }
   .space:hover .camel-stack-col .camel-meeple:last-child { margin-top: 0; }
 
-  .camel-meeple svg { width: 100%; height: 100%; display: block; overflow: visible; }
+  .camel-meeple svg,
+  .camel-meeple .camel-3d-sprite,
+  .camel-meeple .camel-3d-walk-canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: contain;
+    pointer-events: none;
+  }
+  .camel-meeple .camel-3d-sprite.flip-x {
+    transform: scaleX(-1);
+  }
+  .rank-camel-img {
+    width: 50px;
+    height: 32px;
+    display: block;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 2px rgba(34, 18, 4, 0.28));
+    transition: transform 0.2s ease;
+  }
+  .rank-camel-slot.is-leader .rank-camel-img {
+    transform: scale(1.12);
+    filter: drop-shadow(0 3px 4px rgba(34, 18, 4, 0.36));
+  }
 
   /* Floating TOP badge directly above the highest camel in a stack of 2+ */
   .top-crown-badge {
@@ -908,7 +931,7 @@
     position: fixed;
     left: 0;
     top: 0;
-    width: 90px;
+    width: 104px;
     display: flex;
     flex-direction: column-reverse;
     align-items: center;
@@ -917,9 +940,9 @@
     filter: drop-shadow(0 12px 14px rgba(44, 30, 18, 0.45)) drop-shadow(0 0 10px rgba(250, 204, 21, 0.75));
   }
   .flying-camel-unit .camel-meeple {
-    width: 88px;
-    height: 38px;
-    margin-top: -11px;
+    width: 100px;
+    height: 62px;
+    margin-top: -30px;
   }
   .flying-camel-unit .camel-meeple:last-child { margin-top: 0; }
 
@@ -1479,6 +1502,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
+<script src="/camel-3d-engine.js"></script>
 <script>
 (() => {
   const AVATARS = ['🐫', '🏜️', '🏺', '🌴', '☀️', '🧭', '👑', '💎', '🦂', '⛺'];
@@ -1799,12 +1823,25 @@
   const CAMEL_BODY_PATH = 'M14 41 L14 29 C14 22 19 18 25 18 L27 18 C30 9 34 4 38.5 4 C43 4 46.5 10 49.5 16 Q50.8 18 52 16 C55 10 58 4 62.5 4 C67 4 71 9 73.5 17 L77 17 L80 10 C82 5 86 3 91 4 L96 6 C98 7 98 11 95 12 L88 13 L84 24 L84 41 L73 41 L73 32 C65 34 38 34 30 32 L30 41 Z';
   const CAMEL_HIGHLIGHT_PATH = 'M28 17 C31 10 34.5 6.2 38.5 6.2 C42.2 6.2 45.5 10.5 48.2 15.5 M53.2 15.5 C55.8 10.5 58.8 6.2 62.5 6.2 C66.2 6.2 69.5 10 72 16.5';
 
-  // 3D Two-Hump Wooden Camel Meeple SVG (clean graphic, zero text on camel)
-  function renderCamelMeeple(color, stackIdx, stackLen, isLifting = false) {
+  // 3D Bactrian Camel Meeple (stationary 3D sprite by default; live walking 3D canvas ONLY when isWalking=true)
+  function renderCamelMeeple(color, stackIdx, stackLen, isLifting = false, isWalking = false) {
     const st = MEEPLE_STYLE[color] || MEEPLE_STYLE.blue;
     const isCrazy = CRAZY_CAMELS.includes(color);
     const staggerX = (stackIdx % 2 === 0 ? -1 : 1) * Math.min(stackIdx * 1.5, 4);
     const flipTransform = isCrazy ? 'translate(100,0) scale(-1,1)' : '';
+
+    if (window.Camel3DEngine && window.Camel3DEngine.isReady()) {
+      const inner = isWalking
+        ? `<canvas id="walkingCamelCanvas" class="camel-3d-walk-canvas" width="240" height="156" data-walk-camel="${escapeHtml(color)}" data-flip="${isCrazy ? '1' : '0'}"></canvas>`
+        : `<img class="camel-3d-sprite ${isCrazy ? 'flip-x' : ''}" src="${window.Camel3DEngine.getStaticSprite(color)}" alt="${escapeHtml(color)} camel" draggable="false" />`;
+      return `
+        <div class="camel-meeple ${isLifting ? 'lifting-unit' : ''}"
+             data-camel="${color}"
+             style="z-index:${stackIdx + 2}; transform: translateX(${staggerX}px);">
+          ${inner}
+        </div>
+      `;
+    }
 
     return `
       <div class="camel-meeple ${isLifting ? 'lifting-unit' : ''}"
@@ -1822,7 +1859,7 @@
     `;
   }
 
-  // Colored Camel Graphic for Courtyard Rankings Strip (no text on camel; arrow + "winning" under 1st place)
+  // Colored 3D Camel Graphic for Courtyard Rankings Strip (no text on camel; arrow + "winning" under 1st place)
   function renderRankCamelSlot(color, isLeader) {
     const st = MEEPLE_STYLE[color] || MEEPLE_STYLE.blue;
     const winningIndicator = isLeader ? `
@@ -1833,14 +1870,17 @@
         <span>winning</span>
       </div>
     ` : '';
-    return `
-      <div class="rank-camel-slot ${isLeader ? 'is-leader' : ''}" title="${escapeHtml(color.charAt(0).toUpperCase() + color.slice(1))}">
-        <svg class="rank-camel-svg" viewBox="0 0 100 45" aria-label="${escapeHtml(color)} camel">
+    const camelVisual = (window.Camel3DEngine && window.Camel3DEngine.isReady())
+      ? `<img class="rank-camel-img" src="${window.Camel3DEngine.getStaticSprite(color)}" alt="${escapeHtml(color)} camel" draggable="false" />`
+      : `<svg class="rank-camel-svg" viewBox="0 0 100 45" aria-label="${escapeHtml(color)} camel">
           <path d="${CAMEL_BODY_PATH}" fill="${st.dark}" transform="translate(2.5, 2.5)" opacity="0.85"/>
           <path d="${CAMEL_BODY_PATH}" fill="${st.main}" stroke="${st.stroke}" stroke-width="2.4" stroke-linejoin="round"/>
           <path d="${CAMEL_HIGHLIGHT_PATH}" fill="none" stroke="${st.light}" stroke-width="2.6" stroke-linecap="round" opacity="0.78"/>
           <circle cx="87.5" cy="8.8" r="1.9" fill="${st.text}" opacity="0.92"/>
-        </svg>
+        </svg>`;
+    return `
+      <div class="rank-camel-slot ${isLeader ? 'is-leader' : ''}" title="${escapeHtml(color.charAt(0).toUpperCase() + color.slice(1))}">
+        ${camelVisual}
         ${winningIndicator}
       </div>
     `;
@@ -2071,23 +2111,47 @@
     };
   }
 
-  function animateHop(unitEl, fromPt, toPt, durationMs, arcHeight, dipUnder = false) {
+  function animateHop(unitEl, fromPt, toPt, durationMs, arcHeight, dipUnder = false, walkCtx = null) {
     return new Promise(resolve => {
       const start = performance.now();
+      let prevNow = start;
+      const dx = toPt.x - fromPt.x;
+      const stepFlipX = walkCtx
+        ? (Math.abs(dx) > 12 ? (dx < 0) : walkCtx.defaultFlipX)
+        : false;
+      const halfW = (unitEl.offsetWidth || 104) * 0.5;
+      const effArc = walkCtx ? Math.min(arcHeight, 10) : arcHeight;
+
       function frame(now) {
+        const dt = Math.min((now - prevNow) * 0.001, 0.05);
+        prevNow = now;
         const rawT = Math.min(1, (now - start) / durationMs);
-        const t = rawT < 0.5 ? 4 * rawT * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
+        const t = walkCtx
+          ? rawT // steady stride while walking
+          : (rawT < 0.5 ? 4 * rawT * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 3) / 2);
         const x = fromPt.x + (toPt.x - fromPt.x) * t;
         const baseY = fromPt.y + (toPt.y - fromPt.y) * t;
         const arc = dipUnder
           ? Math.sin(rawT * Math.PI) * 14
-          : -Math.sin(rawT * Math.PI) * arcHeight;
+          : -Math.sin(rawT * Math.PI) * effArc;
         const scale = dipUnder
-          ? 1 - Math.sin(rawT * Math.PI) * 0.08
-          : 1 + Math.sin(rawT * Math.PI) * 0.1;
-        const tilt = Math.sin(rawT * Math.PI) * (toPt.x >= fromPt.x ? 4 : -4);
+          ? 1 - Math.sin(rawT * Math.PI) * 0.06
+          : 1 + Math.sin(rawT * Math.PI) * (walkCtx ? 0.03 : 0.1);
+        const tilt = walkCtx ? 0 : Math.sin(rawT * Math.PI) * (toPt.x >= fromPt.x ? 4 : -4);
 
-        unitEl.style.transform = `translate3d(${x - 45}px, ${baseY + arc - unitEl.offsetHeight}px, 0) scale(${scale}) rotate(${tilt}deg)`;
+        if (walkCtx && window.Camel3DEngine && window.Camel3DEngine.isReady()) {
+          walkCtx.phase = (walkCtx.phase + dt * 1.9) % 1.0;
+          walkCtx.elapsed += dt * 1.9;
+          window.Camel3DEngine.renderAnimatedFrame(
+            walkCtx.canvas,
+            walkCtx.color,
+            walkCtx.phase,
+            walkCtx.elapsed,
+            stepFlipX
+          );
+        }
+
+        unitEl.style.transform = `translate3d(${x - halfW}px, ${baseY + arc - unitEl.offsetHeight}px, 0) scale(${scale}) rotate(${tilt}deg)`;
 
         if (rawT < 1) {
           const rafId = requestAnimationFrame(frame);
@@ -2138,19 +2202,34 @@
 
     const layer = $('camelFlightLayer');
     layer.classList.remove('hidden');
+    // ONLY the bottom rolled camel (idx === 0) walks using the 3D gait; any camels stacked on top (idx > 0) stay stationary!
     layer.innerHTML = `
       <div id="flyingUnit" class="flying-camel-unit">
-        ${movingUnit.map((c, idx) => renderCamelMeeple(c, idx, movingUnit.length, false)).join('')}
+        ${movingUnit.map((c, idx) => renderCamelMeeple(c, idx, movingUnit.length, false, idx === 0)).join('')}
         <div id="flightStepPill" class="flight-step-pill">${roll.isCrazy ? '↺' : 'STEP'} 1/${stepPath.length}</div>
       </div>
     `;
     const unitEl = $('flyingUnit');
     const pillEl = $('flightStepPill');
-    unitEl.style.transform = `translate3d(${fromPt.x - 45}px, ${fromPt.y - unitEl.offsetHeight - 8}px, 0) scale(1.06)`;
+    const walkCanvas = $('walkingCamelCanvas');
+    const walkCtx = (walkCanvas && window.Camel3DEngine && window.Camel3DEngine.isReady())
+      ? {
+          canvas: walkCanvas,
+          color: movingUnit[0],
+          defaultFlipX: CRAZY_CAMELS.includes(movingUnit[0]),
+          phase: 0,
+          elapsed: 0
+        }
+      : null;
+    if (walkCtx) {
+      window.Camel3DEngine.renderAnimatedFrame(walkCtx.canvas, walkCtx.color, 0, 0, walkCtx.defaultFlipX);
+    }
+    const halfW = (unitEl.offsetWidth || 104) * 0.5;
+    unitEl.style.transform = `translate3d(${fromPt.x - halfW}px, ${fromPt.y - unitEl.offsetHeight - 4}px, 0) scale(1.04)`;
 
     let currPt = fromPt;
 
-    // 3. Hop space-by-space along stepPath with horse clip-clop stepping sound
+    // 3. Walk space-by-space along stepPath with 3D gait on bottom camel & horse clip-clop SFX
     for (let i = 0; i < stepPath.length; i++) {
       if (!sequenceActive) return;
       const nextSpace = stepPath[i];
@@ -2166,13 +2245,13 @@
       renderGame();
 
       sched(() => { if (sequenceActive) sfx.horseClip(i); }, 95);
-      await animateHop(unitEl, currPt, nextPt, 580, 36, false);
+      await animateHop(unitEl, currPt, nextPt, 580, 36, false, walkCtx);
       sfx.horseClop(i);
       currPt = nextPt;
       if (!sequenceActive) return;
 
       if (i < stepPath.length - 1) {
-        await sleepSeq(140);
+        await sleepSeq(80);
       }
     }
 
@@ -2197,7 +2276,7 @@
       renderGame();
 
       sched(() => { if (sequenceActive) sfx.horseClip(stepPath.length); }, 90);
-      await animateHop(unitEl, currPt, bouncePt, 540, 28, !!roll.bounceUnderneath);
+      await animateHop(unitEl, currPt, bouncePt, 540, 28, !!roll.bounceUnderneath, walkCtx);
       sfx.horseClop(stepPath.length);
       currPt = bouncePt;
       await sleepSeq(180);
